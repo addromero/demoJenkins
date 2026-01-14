@@ -1,0 +1,19 @@
+name: devsecops-lab
+
+services:
+  jenkins:
+    image: jenkins/jenkins:lts-jdk21
+    user: "0:0"              # facilita instalación de binarios/CLI dentro del contenedor si lo necesitas
+    ports:
+      - "8080:8080"
+      - "50000:50000"        # (inbound agents si se usan)
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - JAVA_OPTS=-Djenkins.install.runSetupWizard=true
+    restart: unless-stopped
+
+volumes:
+  jenkins_home:
+  trivy-cache: {}

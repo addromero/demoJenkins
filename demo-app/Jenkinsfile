@@ -1,0 +1,92 @@
+pipeline {
+  agent any
+  environment {
+    IMAGE = "demoapp:${env.BUILD_NUMBER}"
+    SNYK_TOKEN = credentials('snyk-token')          // ID de credencial Snyk
+  }
+  triggers {
+    // Para pruebas locales, puedes usar 'pollSCM' si no usas webhook
+    // pollSCM('@hourly')
+  }
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Build image') {
+      steps {
+        sh """
+          docker build -t ${IMAGE} .
+        """
+      }
+    }
+
+    stage('Trivy - image vuln scan') {
+      steps {
+        // Usamos caché persistente para acelerar, montamos socket para que vea la imagen local
+        sh """
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v ${WORKSPACE}/../trivy-cache:/root/.cache/ \
+            aquasec/trivy:latest image --severity CRITICAL,HIGH \
+            --exit-code 1 --no-progress ${IMAGE}
+        """
+      }
+    }
+
+    stage('Trivy - filesystem (secrets/misconfig)') {
+      steps {
+        sh """
+          docker run --rm \
+            -v ${WORKSPACE}:/scan \
+            -v ${WORKSPACE}/../trivy-cache:/root/.cache/ \
+            aquasec/trivy:latest filesystem --scanners secret,misconfig \
+            --severity CRITICAL,HIGH --exit-code 1 --no-progress /scan
+        """
+      }
+    }
+
+    stage('Snyk Open Source (plugin)') {
+      steps {
+        // Requiere haber configurado la herramienta "Snyk Installation" y credencial
+        snykSecurity(
+          snykInstallation: 'Snyk',          // Nombre que definiste en Tools
+          snykTokenId: 'snyk-token',         // ID de credencial
+          failOnIssues: true,
+          severity: 'high',
+          monitorProjectOnBuild: true,       // envía snapshot a Snyk para alertas
+          additionalArguments: '--all-projects'
+        )
+      }
+    }
+
+    stage('Snyk Code (CLI) - opcional') {
+      steps {
+        sh """
+          docker run --rm -e SNYK_TOKEN=${SNYK_TOKEN} \
+            -v ${WORKSPACE}:/app -w /app snyk/snyk:docker \
+            snyk code test --severity-threshold=high || true
+        """
+      }
+    }
+
+    stage('Snyk Container (CLI) - opcional refuerzo') {
+      steps {
+        sh """
+          docker run --rm -e SNYK_TOKEN=${SNYK_TOKEN} \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            snyk/snyk:docker \
+            snyk container test ${IMAGE} --severity-threshold=high || true
+        """
+      }
+    }
+  }
+  post {
+    always {
+      sh 'docker image rm -f ${IMAGE} || true'
+      archiveArtifacts artifacts: '**/trivy*.json', allowEmptyArchive: true
+    }
+  }
+}
